@@ -649,9 +649,166 @@ fn parse_server_event_handles_bidi_generate_content_variants() {
         None
     );
     assert_eq!(
+        parse_server_event(r#"{"serverContent":{"interimInputTranscription":{"text":"車是"}}}"#)
+            .unwrap(),
+        Some(GeminiServerEvent::InterimDraftTranscript {
+            text: "車是".to_string()
+        })
+    );
+    assert_eq!(
+        parse_server_event(r#"{"serverContent":{"generationComplete":true}}"#).unwrap(),
+        Some(GeminiServerEvent::GenerationComplete)
+    );
+    assert_eq!(
         parse_server_event(r#"{"error":{"message":"quota exceeded"}}"#).unwrap(),
         Some(GeminiServerEvent::Error {
             message: "quota exceeded".to_string()
         })
+    );
+}
+
+#[tokio::test]
+async fn streams_interim_draft_transcripts_immediately_and_finalizes_without_waiting_for_flush_timeout(
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let (mut write, mut read) = ws_stream.split();
+        let mut sent_live_frames = false;
+
+        while let Some(Ok(msg)) = read.next().await {
+            if let Message::Text(text) = msg {
+                let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if parsed.get("setup").is_some() {
+                    let _ = write
+                        .send(Message::Binary(
+                            json!({ "setupComplete": {} })
+                                .to_string()
+                                .into_bytes()
+                                .into(),
+                        ))
+                        .await;
+                } else if let Some(realtime) = parsed.get("realtimeInput") {
+                    if realtime.get("audioStreamEnd").and_then(|v| v.as_bool()) == Some(true) {
+                        // Real Gemini Live server commits the in-progress utterance with
+                        // inputTranscription + generationComplete (not turnComplete).
+                        for frame in [
+                            json!({
+                                "serverContent": {
+                                    "inputTranscription": { "text": "測試測試，聽得到嗎？ 這樣可以嗎？" }
+                                }
+                            }),
+                            json!({
+                                "serverContent": {
+                                    "generationComplete": true
+                                }
+                            }),
+                        ] {
+                            let _ = write
+                                .send(Message::Binary(frame.to_string().into_bytes().into()))
+                                .await;
+                        }
+                        // Keep socket open to prove client does not hang until flush_timeout.
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        break;
+                    } else if realtime.get("mediaChunks").is_some() && !sent_live_frames {
+                        sent_live_frames = true;
+                        for frame in [
+                            json!({
+                                "serverContent": {},
+                                "voiceActivity": { "type": "ACTIVITY_START", "audioOffset": "0.480s" }
+                            }),
+                            json!({
+                                "serverContent": {
+                                    "interimInputTranscription": { "text": "測試 測試" }
+                                }
+                            }),
+                            json!({
+                                "serverContent": {
+                                    "inputTranscription": { "text": "測試測試，聽得到嗎？" }
+                                }
+                            }),
+                            json!({
+                                "serverContent": { "generationComplete": true }
+                            }),
+                            json!({
+                                "serverContent": {},
+                                "voiceActivity": { "type": "ACTIVITY_END", "audioOffset": "3.600s" }
+                            }),
+                            json!({
+                                "serverContent": {},
+                                "voiceActivity": { "type": "ACTIVITY_START", "audioOffset": "4.440s" }
+                            }),
+                            json!({
+                                "serverContent": {
+                                    "interimInputTranscription": { "text": "這樣" }
+                                }
+                            }),
+                        ] {
+                            let _ = write
+                                .send(Message::Binary(frame.to_string().into_bytes().into()))
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let platform = Arc::new(FakePlatformAdapter::new());
+    platform.set_credential_sync(Some("live-interim-key".to_string()));
+    platform.enqueue_audio_frames(vec![PcmFrame {
+        samples: vec![500, -500],
+        sample_rate_hz: 16_000,
+        channels: 1,
+    }]);
+
+    let store = Arc::new(SqliteLocalStore::open_in_memory().unwrap());
+    let gemini = GeminiLiveClient::new(GeminiClientConfig {
+        endpoint_url: format!("ws://{addr}"),
+        flush_timeout: Duration::from_secs(5),
+        ..GeminiClientConfig::default()
+    });
+    let controller = DictationController::new(
+        Arc::clone(&platform) as Arc<_>,
+        gemini,
+        Arc::clone(&store) as Arc<_>,
+        SessionTimersConfig::default(),
+    );
+
+    let mut events = controller.subscribe();
+    controller.handle_hotkey_pressed().await.unwrap();
+
+    let mut observed_drafts = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while observed_drafts.len() < 3 && tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(ControllerEvent::DraftTranscriptUpdated { draft_transcript })) =
+            tokio::time::timeout(Duration::from_millis(250), events.recv()).await
+        {
+            observed_drafts.push(draft_transcript);
+        }
+    }
+
+    assert_eq!(
+        observed_drafts,
+        vec![
+            "測試 測試".to_string(),
+            "測試測試，聽得到嗎？".to_string(),
+            "測試測試，聽得到嗎？ 這樣".to_string(),
+        ]
+    );
+
+    let start_release = tokio::time::Instant::now();
+    let delivered = controller.handle_hotkey_released().await.unwrap();
+    assert_eq!(
+        delivered.as_deref(),
+        Some("測試測試，聽得到嗎？ 這樣可以嗎？")
+    );
+    assert!(
+        start_release.elapsed() < Duration::from_secs(2),
+        "expected fast finalization on generationComplete rather than waiting for 5s flush_timeout"
     );
 }

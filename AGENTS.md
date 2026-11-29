@@ -11,3 +11,9 @@ Uses the five default canonical triage labels (`needs-triage`, `needs-info`, `re
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Verification & debugging
+
+- Run `./scripts/check.sh` before committing or opening a PR (`Cargo.toml` excludes `apps/desktop/src-tauri`, so `--workspace` alone skips the desktop crate).
+- Enable local pre-commit guardrails with `git config core.hooksPath .githooks`.
+- Run with `RUST_LOG=echoflow_core=debug` to capture Gemini Live frames and controller state transitions without temporary debug edits.

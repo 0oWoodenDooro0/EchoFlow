@@ -13,8 +13,8 @@ use echoflow_core::credentials::{
     ConnectionTestResult, ProviderCredentialService, ProviderCredentialStatus,
 };
 use echoflow_core::domain::{
-    AppPreferences, AudioDeviceInfo, ControllerEvent, DictationError, DictationLanguage, HistoryEntry,
-    PlatformCapabilities, SessionState, TrayStatus, VocabularyEntry,
+    AppPreferences, AudioDeviceInfo, ControllerEvent, DictationError, DictationLanguage,
+    HistoryEntry, PlatformCapabilities, SessionState, TrayStatus, VocabularyEntry,
 };
 use echoflow_core::gemini::{GeminiClientConfig, GeminiLiveClient};
 use echoflow_core::hotkey::validate_and_normalize_hotkey;
@@ -660,7 +660,20 @@ pub fn run() {
             });
 
             tauri::async_runtime::spawn(async move {
-                while let Ok(event) = rx.recv().await {
+                loop {
+                    let event = match rx.recv().await {
+                        Ok(ev) => ev,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                status = "DEGRADED",
+                                component = "desktop",
+                                skipped,
+                                "controller event broadcast lagged; continuing"
+                            );
+                            continue;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
                     match &event {
                         ControllerEvent::StateChanged { state } => {
                             if let Some(pill) = app_handle.get_webview_window("overlay-pill") {

@@ -1,10 +1,10 @@
 # EchoFlow Coding Standards
 
-Standards enforced during code review. Mechanical checks (`cargo fmt`, `cargo clippy -D warnings`, `biome lint`, `tsc`) are enforced by CI; this file covers judgement calls that linters cannot catch.
+Standards enforced during code review. Mechanical checks (`cargo fmt`, `cargo clippy -D warnings`, `echoflow-core` Tauri-free dependency check, `biome lint`, `tsc`) are enforced by `./scripts/check.sh` and CI; this file covers judgement calls that linters cannot catch.
 
 ## Architecture & Boundaries
 
-- **Core stays Tauri-free (ADR-0001)**: `crates/echoflow-core` must not depend on `tauri` or OS GUI/audio/keyring crates. Platform integration belongs in `apps/desktop/src-tauri` behind `PlatformAdapter` traits.
+- **Platform integration belongs behind `PlatformAdapter` (ADR-0001)**: Even when a dependency is technically allowed, keep OS-specific audio, hotkey, clipboard, and keyring behavior in `apps/desktop/src-tauri` behind `PlatformAdapter` traits rather than leaking platform assumptions into `crates/echoflow-core`.
 - **Single source of truth**: Do not duplicate domain validation rules, capability probes, or IPC type definitions across modules or between Rust and TypeScript. Keep one authoritative implementation and delegate to it.
 
 ## Clarity & Decomposition

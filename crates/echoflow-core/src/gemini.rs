@@ -114,8 +114,10 @@ struct AudioStreamEndPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GeminiServerEvent {
     SetupComplete,
+    InterimDraftTranscript { text: String },
     DraftTranscript { text: String },
     FinalTranscript { text: String },
+    GenerationComplete,
     Error { message: String },
 }
 
@@ -130,9 +132,11 @@ struct RawServerMessage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawServerContent {
+    interim_input_transcription: Option<RawTranscription>,
     input_transcription: Option<RawTranscription>,
     model_turn: Option<RawModelTurn>,
     turn_complete: Option<bool>,
+    generation_complete: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -172,29 +176,41 @@ pub fn parse_server_event(raw: &str) -> Result<Option<GeminiServerEvent>, serde_
     }
 
     if let Some(content) = msg.server_content {
-        let extracted_text = content
-            .input_transcription
-            .and_then(|t| t.text)
-            .or_else(|| {
-                let parts = content.model_turn?.parts?;
-                let mut combined = String::new();
-                let mut saw_text = false;
-                for part in parts {
-                    if let Some(text) = part.text {
-                        saw_text = true;
-                        combined.push_str(&text);
-                    }
-                }
-                saw_text.then_some(combined)
-            });
-
-        return Ok(extracted_text.map(|text| {
-            if content.turn_complete == Some(true) {
+        if let Some(text) = content.input_transcription.and_then(|t| t.text) {
+            return Ok(Some(if content.turn_complete == Some(true) {
                 GeminiServerEvent::FinalTranscript { text }
             } else {
                 GeminiServerEvent::DraftTranscript { text }
+            }));
+        }
+
+        if let Some(text) = content.interim_input_transcription.and_then(|t| t.text) {
+            return Ok(Some(GeminiServerEvent::InterimDraftTranscript { text }));
+        }
+
+        if let Some(parts) = content.model_turn.and_then(|m| m.parts) {
+            let mut combined = String::new();
+            let mut saw_text = false;
+            for part in parts {
+                if let Some(text) = part.text {
+                    saw_text = true;
+                    combined.push_str(&text);
+                }
             }
-        }));
+            if saw_text {
+                return Ok(Some(if content.turn_complete == Some(true) {
+                    GeminiServerEvent::FinalTranscript { text: combined }
+                } else {
+                    GeminiServerEvent::DraftTranscript { text: combined }
+                }));
+            }
+        }
+
+        if content.generation_complete == Some(true) {
+            return Ok(Some(GeminiServerEvent::GenerationComplete));
+        }
+
+        return Ok(None);
     }
 
     Err(serde::de::Error::custom(
@@ -394,39 +410,19 @@ impl GeminiLiveClient {
         let outcome = tokio::time::timeout(self.config.flush_timeout, async {
             while let Some(item) = ws_read.next().await {
                 match item {
-                    Ok(Message::Text(text)) => match parse_server_event(&text) {
-                        Ok(Some(GeminiServerEvent::SetupComplete))
-                        | Ok(Some(GeminiServerEvent::DraftTranscript { .. }))
-                        | Ok(Some(GeminiServerEvent::FinalTranscript { .. })) => return Ok(()),
-                        Ok(Some(GeminiServerEvent::Error { message })) => {
-                            return Err(classify_server_error(message));
+                    Ok(Message::Text(text)) => {
+                        if let Some(result) = interpret_handshake_payload(&text) {
+                            return result;
                         }
-                        Ok(None) => {}
-                        Err(err) => {
-                            return Err(DictationError::TranscriptionTransportFailed(format!(
-                                "malformed server handshake response: {err}"
-                            )));
-                        }
-                    },
+                    }
                     Ok(Message::Binary(bytes)) => {
                         let text = std::str::from_utf8(&bytes).map_err(|err| {
                             DictationError::TranscriptionTransportFailed(format!(
                                 "non-UTF8 binary server handshake response: {err}"
                             ))
                         })?;
-                        match parse_server_event(text) {
-                            Ok(Some(GeminiServerEvent::SetupComplete))
-                            | Ok(Some(GeminiServerEvent::DraftTranscript { .. }))
-                            | Ok(Some(GeminiServerEvent::FinalTranscript { .. })) => return Ok(()),
-                            Ok(Some(GeminiServerEvent::Error { message })) => {
-                                return Err(classify_server_error(message));
-                            }
-                            Ok(None) => {}
-                            Err(err) => {
-                                return Err(DictationError::TranscriptionTransportFailed(format!(
-                                    "malformed server handshake response: {err}"
-                                )));
-                            }
+                        if let Some(result) = interpret_handshake_payload(text) {
+                            return result;
                         }
                     }
                     Ok(Message::Close(Some(frame))) => {
@@ -608,6 +604,21 @@ impl GeminiLiveClient {
             outbound_tx,
             inbound_rx,
         })
+    }
+}
+
+fn interpret_handshake_payload(text: &str) -> Option<Result<(), DictationError>> {
+    match parse_server_event(text) {
+        Ok(Some(GeminiServerEvent::SetupComplete))
+        | Ok(Some(GeminiServerEvent::InterimDraftTranscript { .. }))
+        | Ok(Some(GeminiServerEvent::DraftTranscript { .. }))
+        | Ok(Some(GeminiServerEvent::FinalTranscript { .. }))
+        | Ok(Some(GeminiServerEvent::GenerationComplete)) => Some(Ok(())),
+        Ok(Some(GeminiServerEvent::Error { message })) => Some(Err(classify_server_error(message))),
+        Ok(None) => None,
+        Err(err) => Some(Err(DictationError::TranscriptionTransportFailed(format!(
+            "malformed server handshake response: {err}"
+        )))),
     }
 }
 

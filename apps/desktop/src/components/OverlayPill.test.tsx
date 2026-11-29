@@ -245,4 +245,32 @@ describe("OverlayPill at Tauri IPC boundary", () => {
     );
     expect(pill).not.toHaveTextContent("30s left");
   });
+
+  it("invalidates pill container backgroundColor across repeated Draft Transcript updates", async () => {
+    render(<OverlayPill />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    emitControllerEvent({
+      type: "state_changed",
+      state: { kind: "listening" },
+    });
+    const pill = screen.getByRole("status");
+    const firstBg = pill.style.backgroundColor;
+
+    emitControllerEvent({
+      type: "draft_transcript_updated",
+      draft_transcript: "測試測試，聽得到嗎？",
+    });
+    const secondBg = pill.style.backgroundColor;
+    expect(secondBg).not.toBe(firstBg);
+
+    emitControllerEvent({
+      type: "draft_transcript_updated",
+      draft_transcript: "測試測試，聽得到嗎？ 這樣可以嗎？",
+    });
+    const thirdBg = pill.style.backgroundColor;
+    expect(thirdBg).not.toBe(secondBg);
+  });
 });
