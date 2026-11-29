@@ -30,12 +30,27 @@ export interface PlatformCapabilities {
   secret_service_available: boolean;
 }
 
+export type PrimaryLanguage =
+  | "auto"
+  | "zh-TW"
+  | "zh-HK"
+  | "zh-CN"
+  | "en-US"
+  | "ja-JP"
+  | "ko-KR";
+
+export interface DictationLanguage {
+  primary_language: PrimaryLanguage;
+  allow_english_code_switching: boolean;
+}
+
 export interface AppPreferences {
   push_to_talk_hotkey: string;
   microphone_id: string | null;
   restore_clipboard: boolean;
   clipboard_restore_delay_ms: number;
   history_retention_days: number;
+  dictation_language: DictationLanguage;
 }
 
 export interface AudioDeviceInfo {
@@ -110,12 +125,14 @@ export async function saveGeneralSettings(params: {
   restore_clipboard: boolean;
   clipboard_restore_delay_ms: number;
   history_retention_days: number;
+  dictation_language: DictationLanguage;
 }): Promise<AppPreferences> {
   return invoke<AppPreferences>("save_general_settings", {
     pushToTalkHotkey: params.push_to_talk_hotkey,
     restoreClipboard: params.restore_clipboard,
     clipboardRestoreDelayMs: params.clipboard_restore_delay_ms,
     historyRetentionDays: params.history_retention_days,
+    dictationLanguage: params.dictation_language,
   });
 }
 

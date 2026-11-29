@@ -15,6 +15,10 @@ const defaultPrefs: AppPreferences = {
   restore_clipboard: true,
   clipboard_restore_delay_ms: 150,
   history_retention_days: 30,
+  dictation_language: {
+    primary_language: "auto",
+    allow_english_code_switching: true,
+  },
 };
 
 const defaultCaps: PlatformCapabilities = {
@@ -39,6 +43,7 @@ describe("GeneralSettingsTab at Tauri IPC boundary", () => {
           restoreClipboard: boolean;
           clipboardRestoreDelayMs: number;
           historyRetentionDays: number;
+          dictationLanguage: AppPreferences["dictation_language"];
         };
         return {
           ...defaultPrefs,
@@ -46,6 +51,7 @@ describe("GeneralSettingsTab at Tauri IPC boundary", () => {
           restore_clipboard: payload.restoreClipboard,
           clipboard_restore_delay_ms: payload.clipboardRestoreDelayMs,
           history_retention_days: payload.historyRetentionDays,
+          dictation_language: payload.dictationLanguage,
         };
       }
       return null;
@@ -79,6 +85,10 @@ describe("GeneralSettingsTab at Tauri IPC boundary", () => {
         restoreClipboard: true,
         clipboardRestoreDelayMs: 150,
         historyRetentionDays: 30,
+        dictationLanguage: {
+          primary_language: "auto",
+          allow_english_code_switching: true,
+        },
       });
     });
 
@@ -137,6 +147,7 @@ describe("GeneralSettingsTab at Tauri IPC boundary", () => {
           restoreClipboard: boolean;
           clipboardRestoreDelayMs: number;
           historyRetentionDays: number;
+          dictationLanguage: AppPreferences["dictation_language"];
         };
         return {
           ...defaultPrefs,
@@ -144,6 +155,7 @@ describe("GeneralSettingsTab at Tauri IPC boundary", () => {
           restore_clipboard: payload.restoreClipboard,
           clipboard_restore_delay_ms: payload.clipboardRestoreDelayMs,
           history_retention_days: payload.historyRetentionDays,
+          dictation_language: payload.dictationLanguage,
         };
       }
       return null;
@@ -171,6 +183,10 @@ describe("GeneralSettingsTab at Tauri IPC boundary", () => {
         restoreClipboard: false,
         clipboardRestoreDelayMs: 150,
         historyRetentionDays: 30,
+        dictationLanguage: {
+          primary_language: "auto",
+          allow_english_code_switching: true,
+        },
       });
     });
   });
@@ -211,9 +227,58 @@ describe("GeneralSettingsTab at Tauri IPC boundary", () => {
         restoreClipboard: true,
         clipboardRestoreDelayMs: 150,
         historyRetentionDays: 90,
+        dictationLanguage: {
+          primary_language: "auto",
+          allow_english_code_switching: true,
+        },
       });
     });
 
     expect(await screen.findByText(/settings saved/i)).toBeInTheDocument();
+  });
+
+  it("configures Dictation Language and toggles English code-switching state cleanly", async () => {
+    render(<GeneralSettingsTab />);
+
+    const languageSelect = await screen.findByLabelText(/dictation language/i);
+    const codeSwitchCheckbox = screen.getByLabelText(/允許英文夾雜/i);
+
+    // Initially 'auto' -> checkbox disabled, helper text visible, stored value preserved
+    expect(languageSelect).toHaveValue("auto");
+    expect(codeSwitchCheckbox).toBeDisabled();
+    expect(codeSwitchCheckbox).toBeChecked();
+
+    // Switch to zh-TW -> checkbox enabled
+    fireEvent.change(languageSelect, { target: { value: "zh-TW" } });
+    expect(codeSwitchCheckbox).toBeEnabled();
+    expect(codeSwitchCheckbox).toBeChecked();
+
+    // Uncheck English code-switching
+    fireEvent.click(codeSwitchCheckbox);
+    expect(codeSwitchCheckbox).not.toBeChecked();
+
+    // Switch to en-US -> checkbox disabled
+    fireEvent.change(languageSelect, { target: { value: "en-US" } });
+    expect(codeSwitchCheckbox).toBeDisabled();
+
+    // Switch back to zh-TW -> preserves previously unchecked boolean value
+    fireEvent.change(languageSelect, { target: { value: "zh-TW" } });
+    expect(codeSwitchCheckbox).toBeEnabled();
+    expect(codeSwitchCheckbox).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("save_general_settings", {
+        pushToTalkHotkey: "Alt+Space",
+        restoreClipboard: true,
+        clipboardRestoreDelayMs: 150,
+        historyRetentionDays: 30,
+        dictationLanguage: {
+          primary_language: "zh-TW",
+          allow_english_code_switching: false,
+        },
+      });
+    });
   });
 });

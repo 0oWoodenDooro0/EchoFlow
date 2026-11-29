@@ -216,6 +216,7 @@ async fn json_export_includes_preferences_and_vocabulary_and_excludes_history() 
             restore_clipboard: false,
             clipboard_restore_delay_ms: 200,
             history_retention_days: 14,
+            ..AppPreferences::default()
         })
         .await
         .unwrap();

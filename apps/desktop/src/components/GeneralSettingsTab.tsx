@@ -4,7 +4,21 @@ import {
   getPreferences,
   saveGeneralSettings,
   type PlatformCapabilities,
+  type PrimaryLanguage,
 } from "../ipc/tauri";
+
+const DICTATION_LANGUAGE_OPTIONS: ReadonlyArray<{
+  value: PrimaryLanguage;
+  label: string;
+}> = [
+  { value: "auto", label: "自動偵測" },
+  { value: "zh-TW", label: "繁體中文（台灣）" },
+  { value: "zh-HK", label: "繁體中文（香港）" },
+  { value: "zh-CN", label: "簡體中文" },
+  { value: "en-US", label: "English" },
+  { value: "ja-JP", label: "日本語" },
+  { value: "ko-KR", label: "한국어" },
+];
 
 const MODIFIER_NAMES = new Set(["ctrl", "control", "alt", "option", "opt", "shift", "meta", "cmd", "command", "super", "win"]);
 const RESERVED_BINDINGS = new Set([
@@ -144,6 +158,10 @@ export function GeneralSettingsTab() {
   const [restoreClipboard, setRestoreClipboard] = useState(true);
   const [restoreDelayMs, setRestoreDelayMs] = useState(150);
   const [historyRetentionDays, setHistoryRetentionDays] = useState(30);
+  const [primaryLanguage, setPrimaryLanguage] =
+    useState<PrimaryLanguage>("auto");
+  const [allowEnglishCodeSwitching, setAllowEnglishCodeSwitching] =
+    useState(true);
   const [isRecording, setIsRecording] = useState(false);
   const [capabilities, setCapabilities] = useState<PlatformCapabilities | null>(
     null,
@@ -164,6 +182,10 @@ export function GeneralSettingsTab() {
         setRestoreClipboard(prefs.restore_clipboard);
         setRestoreDelayMs(prefs.clipboard_restore_delay_ms);
         setHistoryRetentionDays(prefs.history_retention_days);
+        setPrimaryLanguage(prefs.dictation_language?.primary_language ?? "auto");
+        setAllowEnglishCodeSwitching(
+          prefs.dictation_language?.allow_english_code_switching ?? true,
+        );
         setCapabilities(caps);
       } catch (err) {
         if (!active) return;
@@ -237,11 +259,22 @@ export function GeneralSettingsTab() {
         restore_clipboard: restoreClipboard,
         clipboard_restore_delay_ms: restoreDelayMs,
         history_retention_days: historyRetentionDays,
+        dictation_language: {
+          primary_language: primaryLanguage,
+          allow_english_code_switching: allowEnglishCodeSwitching,
+        },
       });
       setHotkey(updated.push_to_talk_hotkey);
       setRestoreClipboard(updated.restore_clipboard);
       setRestoreDelayMs(updated.clipboard_restore_delay_ms);
       setHistoryRetentionDays(updated.history_retention_days);
+      setPrimaryLanguage(
+        updated.dictation_language?.primary_language ?? primaryLanguage,
+      );
+      setAllowEnglishCodeSwitching(
+        updated.dictation_language?.allow_english_code_switching ??
+          allowEnglishCodeSwitching,
+      );
       setSavedNotice("Settings saved.");
     } catch (err) {
       setError(String(err));
@@ -286,6 +319,61 @@ export function GeneralSettingsTab() {
           >
             {isRecording ? "Press keys..." : "Record Hotkey"}
           </button>
+        </div>
+      </div>
+
+      <div className="space-y-3 border-t border-slate-800 pt-4">
+        <div className="space-y-2">
+          <label
+            htmlFor="dictation-language"
+            className="block text-sm font-medium text-slate-200"
+          >
+            Dictation Language
+          </label>
+          <select
+            id="dictation-language"
+            value={primaryLanguage}
+            onChange={(e) => {
+              setPrimaryLanguage(e.target.value as PrimaryLanguage);
+              setSavedNotice(null);
+            }}
+            className="w-64 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+          >
+            {DICTATION_LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-1">
+          <label
+            className={`flex items-center gap-2 text-sm ${
+              primaryLanguage === "auto" || primaryLanguage === "en-US"
+                ? "text-slate-500"
+                : "text-slate-200"
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={allowEnglishCodeSwitching}
+              disabled={
+                primaryLanguage === "auto" || primaryLanguage === "en-US"
+              }
+              onChange={(e) => {
+                setAllowEnglishCodeSwitching(e.target.checked);
+                setSavedNotice(null);
+              }}
+              className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-sky-500 disabled:opacity-50"
+            />
+            <span>允許英文夾雜</span>
+          </label>
+          {(primaryLanguage === "auto" || primaryLanguage === "en-US") && (
+            <p className="pl-6 text-xs text-slate-400">
+              「自動偵測」或「English」模式下不適用英文夾雜設定。
+            </p>
+          )}
         </div>
       </div>
 

@@ -377,7 +377,7 @@ async fn setup_configures_smart_mode_and_forwards_custom_vocabulary_with_1000_ca
     let mut oversized_vocab: Vec<String> = (0..1050).map(|i| format!("term-{i}")).collect();
     oversized_vocab.insert(0, "   ".to_string());
     let session = cap_client
-        .connect("vocab-cap-key", &oversized_vocab)
+        .connect("vocab-cap-key", &oversized_vocab, &[])
         .await
         .unwrap();
     let (tx, _) = session.split();
