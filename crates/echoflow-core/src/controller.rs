@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,6 +39,30 @@ impl Default for SessionTimersConfig {
     }
 }
 
+fn compose_draft_transcript(committed: &str, interim: &str) -> String {
+    let committed = committed.trim();
+    let interim = interim.trim();
+    match (committed.is_empty(), interim.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => committed.to_string(),
+        (true, false) => interim.to_string(),
+        (false, false) => format!("{committed} {interim}"),
+    }
+}
+
+async fn publish_draft_transcript(
+    committed: &str,
+    interim: &str,
+    server_draft: &Mutex<String>,
+    events_tx: &broadcast::Sender<ControllerEvent>,
+) {
+    let combined = compose_draft_transcript(committed, interim);
+    *server_draft.lock().await = combined.clone();
+    let _ = events_tx.send(ControllerEvent::DraftTranscriptUpdated {
+        draft_transcript: combined,
+    });
+}
+
 struct ActiveSession {
     started_at: Instant,
     gemini_tx: GeminiSessionSender,
@@ -46,6 +71,8 @@ struct ActiveSession {
     timer_task: JoinHandle<()>,
     final_rx: Option<oneshot::Receiver<Result<String, DictationError>>>,
     latest_draft: Arc<Mutex<String>>,
+    is_finalizing: Arc<AtomicBool>,
+    utterance_complete: Arc<AtomicBool>,
 }
 
 struct ControllerInner {
@@ -225,10 +252,19 @@ impl SessionRuntime {
         if trigger != FinalizeTrigger::HardCapTimeout {
             active.timer_task.abort();
         }
+        active.is_finalizing.store(true, Ordering::Release);
         let _ = active.gemini_tx.send_end_of_audio().await;
 
+        let already_complete = active.utterance_complete.load(Ordering::Acquire)
+            && !active.latest_draft.lock().await.trim().is_empty();
+        let wait_timeout = if already_complete {
+            self.flush_timeout.min(Duration::from_millis(350))
+        } else {
+            self.flush_timeout
+        };
+
         let final_transcript = match active.final_rx.take() {
-            Some(rx) => match tokio::time::timeout(self.flush_timeout, rx).await {
+            Some(rx) => match tokio::time::timeout(wait_timeout, rx).await {
                 Ok(Ok(Ok(text))) => text,
                 Ok(Ok(Err(err))) => {
                     active.server_task.abort();
@@ -239,11 +275,13 @@ impl SessionRuntime {
                     return Err(err);
                 }
                 Ok(Err(_)) | Err(_) => {
-                    tracing::warn!(
-                        status = "DEGRADED",
-                        component = "controller",
-                        "finalization flush timed out; using latest Draft Transcript"
-                    );
+                    if !already_complete {
+                        tracing::warn!(
+                            status = "DEGRADED",
+                            component = "controller",
+                            "finalization flush timed out; using latest Draft Transcript"
+                        );
+                    }
                     active.latest_draft.lock().await.clone()
                 }
             },
@@ -533,6 +571,10 @@ impl DictationController {
 
         let latest_draft = Arc::new(Mutex::new(String::new()));
         let server_draft = Arc::clone(&latest_draft);
+        let is_finalizing = Arc::new(AtomicBool::new(false));
+        let server_is_finalizing = Arc::clone(&is_finalizing);
+        let utterance_complete = Arc::new(AtomicBool::new(false));
+        let server_utterance_complete = Arc::clone(&utterance_complete);
         let server_events_tx = self.events_tx.clone();
         let server_runtime = self.runtime.clone();
         let (final_tx, final_rx) = oneshot::channel();
@@ -613,16 +655,42 @@ impl DictationController {
 
                 let server_task = tokio::spawn(async move {
                     let mut final_tx = Some(final_tx);
+                    let mut committed_draft = String::new();
+                    let mut interim_draft = String::new();
                     while let Some(item) = gemini_rx.recv().await {
                         match item {
                             Ok(GeminiServerEvent::SetupComplete) => {}
+                            Ok(GeminiServerEvent::InterimDraftTranscript { text }) => {
+                                server_utterance_complete.store(false, Ordering::Release);
+                                interim_draft = text;
+                                publish_draft_transcript(
+                                    &committed_draft,
+                                    &interim_draft,
+                                    &server_draft,
+                                    &server_events_tx,
+                                )
+                                .await;
+                            }
                             Ok(GeminiServerEvent::DraftTranscript { text }) => {
-                                *server_draft.lock().await = text.clone();
-                                let _ = server_events_tx.send(
-                                    ControllerEvent::DraftTranscriptUpdated {
-                                        draft_transcript: text,
-                                    },
-                                );
+                                committed_draft = text;
+                                interim_draft.clear();
+                                publish_draft_transcript(
+                                    &committed_draft,
+                                    &interim_draft,
+                                    &server_draft,
+                                    &server_events_tx,
+                                )
+                                .await;
+                            }
+                            Ok(GeminiServerEvent::GenerationComplete) => {
+                                server_utterance_complete.store(true, Ordering::Release);
+                                if server_is_finalizing.load(Ordering::Acquire) {
+                                    let finalized = server_draft.lock().await.clone();
+                                    if let Some(tx) = final_tx.take() {
+                                        let _ = tx.send(Ok(finalized));
+                                    }
+                                    break;
+                                }
                             }
                             Ok(GeminiServerEvent::FinalTranscript { text }) => {
                                 if let Some(tx) = final_tx.take() {
@@ -700,6 +768,8 @@ impl DictationController {
                     timer_task,
                     final_rx: Some(final_rx),
                     latest_draft,
+                    is_finalizing,
+                    utterance_complete,
                 });
                 guard.state = SessionState::Listening;
                 false

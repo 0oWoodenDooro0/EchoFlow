@@ -13,6 +13,7 @@ export function OverlayPill() {
   const [draftTranscript, setDraftTranscript] = useState<string>("");
   const [audioLevel, setAudioLevel] = useState<number>(0);
   const [secondsRemaining, setSecondsRemaining] = useState<number | null>(null);
+  const [repaintToggle, setRepaintToggle] = useState<boolean>(false);
 
   useEffect(() => {
     let mounted = true;
@@ -30,6 +31,7 @@ export function OverlayPill() {
 
     subscribeControllerEvents((event: ControllerEvent) => {
       if (!mounted) return;
+      setRepaintToggle((prev) => !prev);
       switch (event.type) {
         case "state_changed":
           setSessionState(event.state);
@@ -106,6 +108,14 @@ export function OverlayPill() {
         role="status"
         aria-live="polite"
         className="flex w-full max-w-md items-center gap-3 rounded-full border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-slate-100"
+        // Toggle an imperceptible 1/255 alpha difference on every controller event so
+        // WebKitGTK/Wayland transparent windows include the full pill container in the
+        // damage rect instead of clearing the surface and painting only updated text.
+        style={{
+          backgroundColor: repaintToggle
+            ? "rgba(15, 23, 42, 0.996)"
+            : "rgb(15, 23, 42)",
+        }}
       >
         {sessionState.kind === "connecting" && (
           <>
