@@ -614,9 +614,7 @@ fn interpret_handshake_payload(text: &str) -> Option<Result<(), DictationError>>
         | Ok(Some(GeminiServerEvent::DraftTranscript { .. }))
         | Ok(Some(GeminiServerEvent::FinalTranscript { .. }))
         | Ok(Some(GeminiServerEvent::GenerationComplete)) => Some(Ok(())),
-        Ok(Some(GeminiServerEvent::Error { message })) => {
-            Some(Err(classify_server_error(message)))
-        }
+        Ok(Some(GeminiServerEvent::Error { message })) => Some(Err(classify_server_error(message))),
         Ok(None) => None,
         Err(err) => Some(Err(DictationError::TranscriptionTransportFailed(format!(
             "malformed server handshake response: {err}"

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+cargo fmt --check
+cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check
+(cd apps/desktop && npm run lint)

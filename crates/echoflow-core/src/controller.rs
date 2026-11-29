@@ -262,6 +262,13 @@ impl SessionRuntime {
         } else {
             self.flush_timeout
         };
+        tracing::debug!(
+            component = "controller",
+            ?trigger,
+            already_complete,
+            wait_timeout_ms = wait_timeout.as_millis() as u64,
+            "finalizing active Dictation Session"
+        );
 
         let final_transcript = match active.final_rx.take() {
             Some(rx) => match tokio::time::timeout(wait_timeout, rx).await {
@@ -659,9 +666,20 @@ impl DictationController {
                     let mut interim_draft = String::new();
                     while let Some(item) = gemini_rx.recv().await {
                         match item {
-                            Ok(GeminiServerEvent::SetupComplete) => {}
+                            Ok(GeminiServerEvent::SetupComplete) => {
+                                tracing::debug!(
+                                    component = "controller",
+                                    "received Gemini SetupComplete"
+                                );
+                            }
                             Ok(GeminiServerEvent::InterimDraftTranscript { text }) => {
                                 server_utterance_complete.store(false, Ordering::Release);
+                                tracing::debug!(
+                                    component = "controller",
+                                    interim_chars = text.chars().count(),
+                                    committed_chars = committed_draft.chars().count(),
+                                    "received InterimDraftTranscript"
+                                );
                                 interim_draft = text;
                                 publish_draft_transcript(
                                     &committed_draft,
@@ -672,6 +690,11 @@ impl DictationController {
                                 .await;
                             }
                             Ok(GeminiServerEvent::DraftTranscript { text }) => {
+                                tracing::debug!(
+                                    component = "controller",
+                                    committed_chars = text.chars().count(),
+                                    "received DraftTranscript"
+                                );
                                 committed_draft = text;
                                 interim_draft.clear();
                                 publish_draft_transcript(
@@ -684,7 +707,13 @@ impl DictationController {
                             }
                             Ok(GeminiServerEvent::GenerationComplete) => {
                                 server_utterance_complete.store(true, Ordering::Release);
-                                if server_is_finalizing.load(Ordering::Acquire) {
+                                let finalizing = server_is_finalizing.load(Ordering::Acquire);
+                                tracing::debug!(
+                                    component = "controller",
+                                    finalizing,
+                                    "received GenerationComplete"
+                                );
+                                if finalizing {
                                     let finalized = server_draft.lock().await.clone();
                                     if let Some(tx) = final_tx.take() {
                                         let _ = tx.send(Ok(finalized));

@@ -13,8 +13,8 @@ use echoflow_core::credentials::{
     ConnectionTestResult, ProviderCredentialService, ProviderCredentialStatus,
 };
 use echoflow_core::domain::{
-    AppPreferences, AudioDeviceInfo, ControllerEvent, DictationError, DictationLanguage, HistoryEntry,
-    PlatformCapabilities, SessionState, TrayStatus, VocabularyEntry,
+    AppPreferences, AudioDeviceInfo, ControllerEvent, DictationError, DictationLanguage,
+    HistoryEntry, PlatformCapabilities, SessionState, TrayStatus, VocabularyEntry,
 };
 use echoflow_core::gemini::{GeminiClientConfig, GeminiLiveClient};
 use echoflow_core::hotkey::validate_and_normalize_hotkey;

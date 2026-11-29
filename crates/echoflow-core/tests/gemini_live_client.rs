@@ -649,10 +649,8 @@ fn parse_server_event_handles_bidi_generate_content_variants() {
         None
     );
     assert_eq!(
-        parse_server_event(
-            r#"{"serverContent":{"interimInputTranscription":{"text":"車是"}}}"#
-        )
-        .unwrap(),
+        parse_server_event(r#"{"serverContent":{"interimInputTranscription":{"text":"車是"}}}"#)
+            .unwrap(),
         Some(GeminiServerEvent::InterimDraftTranscript {
             text: "車是".to_string()
         })
@@ -670,8 +668,8 @@ fn parse_server_event_handles_bidi_generate_content_variants() {
 }
 
 #[tokio::test]
-async fn streams_interim_draft_transcripts_immediately_and_finalizes_without_waiting_for_flush_timeout()
-{
+async fn streams_interim_draft_transcripts_immediately_and_finalizes_without_waiting_for_flush_timeout(
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
@@ -687,7 +685,10 @@ async fn streams_interim_draft_transcripts_immediately_and_finalizes_without_wai
                 if parsed.get("setup").is_some() {
                     let _ = write
                         .send(Message::Binary(
-                            json!({ "setupComplete": {} }).to_string().into_bytes().into(),
+                            json!({ "setupComplete": {} })
+                                .to_string()
+                                .into_bytes()
+                                .into(),
                         ))
                         .await;
                 } else if let Some(realtime) = parsed.get("realtimeInput") {
