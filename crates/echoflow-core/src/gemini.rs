@@ -70,6 +70,8 @@ struct GenerationConfig {
 #[serde(rename_all = "camelCase")]
 struct InputAudioTranscriptionConfig {
     mode: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    language_codes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -301,7 +303,11 @@ impl GeminiLiveClient {
         Ok(request)
     }
 
-    fn build_setup_json(&self, vocabulary: &[String]) -> Result<String, DictationError> {
+    pub fn build_setup_json(
+        &self,
+        vocabulary: &[String],
+        language_codes: &[String],
+    ) -> Result<String, DictationError> {
         let filtered: Vec<String> = vocabulary
             .iter()
             .map(|term| term.trim())
@@ -346,6 +352,12 @@ impl GeminiLiveClient {
                 },
                 input_audio_transcription: InputAudioTranscriptionConfig {
                     mode: self.config.mode.clone(),
+                    language_codes: language_codes
+                        .iter()
+                        .map(|code| code.trim())
+                        .filter(|code| !code.is_empty())
+                        .map(ToString::to_string)
+                        .collect(),
                 },
                 system_instruction,
             },
@@ -373,7 +385,7 @@ impl GeminiLiveClient {
         .map_err(map_ws_error)?;
 
         let (mut ws_write, mut ws_read) = ws_stream.split();
-        let setup_json = self.build_setup_json(&[])?;
+        let setup_json = self.build_setup_json(&[], &[])?;
         ws_write
             .send(Message::Text(setup_json.into()))
             .await
@@ -450,6 +462,7 @@ impl GeminiLiveClient {
         &self,
         api_key: &str,
         vocabulary: &[String],
+        language_codes: &[String],
     ) -> Result<GeminiLiveSession, DictationError> {
         let request = self.build_ws_request(api_key)?;
 
@@ -459,7 +472,7 @@ impl GeminiLiveClient {
 
         let (mut ws_write, mut ws_read) = ws_stream.split();
 
-        let setup_json = self.build_setup_json(vocabulary)?;
+        let setup_json = self.build_setup_json(vocabulary, language_codes)?;
 
         ws_write
             .send(Message::Text(setup_json.into()))

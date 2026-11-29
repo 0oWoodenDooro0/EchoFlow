@@ -8,9 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::domain::{
-    AppPreferences, DeliveryMode, DictationError, HistoryEntry, SettingsExportPayload,
-    VocabularyEntry, MAX_HISTORY_RETENTION_DAYS, MAX_VOCABULARY_TERMS, MIN_HISTORY_RETENTION_DAYS,
-    SETTINGS_EXPORT_SCHEMA_VERSION,
+    AppPreferences, DeliveryMode, DictationError, DictationLanguage, HistoryEntry, PrimaryLanguage,
+    SettingsExportPayload, VocabularyEntry, MAX_HISTORY_RETENTION_DAYS, MAX_VOCABULARY_TERMS,
+    MIN_HISTORY_RETENTION_DAYS, SETTINGS_EXPORT_SCHEMA_VERSION,
 };
 
 /// Persistence boundary for History Entry records, Custom Vocabulary terms, and non-secret preferences.
@@ -91,11 +91,15 @@ impl SqliteLocalStore {
                 microphone_id TEXT,
                 restore_clipboard INTEGER NOT NULL,
                 clipboard_restore_delay_ms INTEGER NOT NULL,
-                history_retention_days INTEGER NOT NULL
+                history_retention_days INTEGER NOT NULL,
+                dictation_primary_language TEXT,
+                dictation_allow_english_code_switching INTEGER
             );
             ",
         )
         .map_err(|e| DictationError::StorageFailed(format!("failed to initialize schema: {e}")))?;
+
+        Self::ensure_preferences_language_columns(&conn)?;
 
         let store = Self {
             conn: Mutex::new(conn),
@@ -112,25 +116,68 @@ impl SqliteLocalStore {
             .map_err(|_| DictationError::StorageFailed("sqlite connection lock poisoned".into()))
     }
 
+    fn ensure_preferences_language_columns(conn: &Connection) -> Result<(), DictationError> {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(preferences)")
+            .map_err(|e| DictationError::StorageFailed(format!("failed to inspect schema: {e}")))?;
+        let existing_cols: HashSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| DictationError::StorageFailed(format!("failed to inspect columns: {e}")))?
+            .collect::<Result<HashSet<String>, _>>()
+            .map_err(|e| DictationError::StorageFailed(format!("failed to read columns: {e}")))?;
+
+        if !existing_cols.contains("dictation_primary_language") {
+            conn.execute(
+                "ALTER TABLE preferences ADD COLUMN dictation_primary_language TEXT",
+                [],
+            )
+            .map_err(|e| {
+                DictationError::StorageFailed(format!(
+                    "failed to add dictation_primary_language column: {e}"
+                ))
+            })?;
+        }
+        if !existing_cols.contains("dictation_allow_english_code_switching") {
+            conn.execute(
+                "ALTER TABLE preferences ADD COLUMN dictation_allow_english_code_switching INTEGER",
+                [],
+            )
+            .map_err(|e| {
+                DictationError::StorageFailed(format!(
+                    "failed to add dictation_allow_english_code_switching column: {e}"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
     fn get_preferences_sync(&self) -> Result<AppPreferences, DictationError> {
         let conn = self.lock_conn()?;
         let row = conn
             .query_row(
                 "SELECT push_to_talk_hotkey, microphone_id, restore_clipboard,
-                        clipboard_restore_delay_ms, history_retention_days
+                        clipboard_restore_delay_ms, history_retention_days,
+                        dictation_primary_language, dictation_allow_english_code_switching
                  FROM preferences WHERE id = 1",
                 [],
                 |row| {
                     let restore_int: i64 = row.get(2)?;
                     let delay_ms: i64 = row.get(3)?;
                     let retention_days: i64 = row.get(4)?;
-                    Ok(AppPreferences {
-                        push_to_talk_hotkey: row.get(0)?,
-                        microphone_id: row.get(1)?,
-                        restore_clipboard: restore_int != 0,
-                        clipboard_restore_delay_ms: delay_ms.max(0) as u64,
-                        history_retention_days: retention_days.max(1) as u32,
-                    })
+                    let primary_lang: Option<String> = row.get(5)?;
+                    let allow_en: Option<i64> = row.get(6)?;
+                    Ok((
+                        AppPreferences {
+                            push_to_talk_hotkey: row.get(0)?,
+                            microphone_id: row.get(1)?,
+                            restore_clipboard: restore_int != 0,
+                            clipboard_restore_delay_ms: delay_ms.max(0) as u64,
+                            history_retention_days: retention_days.max(1) as u32,
+                            dictation_language: DictationLanguage::default(),
+                        },
+                        primary_lang,
+                        allow_en,
+                    ))
                 },
             )
             .optional()
@@ -139,9 +186,34 @@ impl SqliteLocalStore {
             })?;
 
         match row {
-            Some(prefs) => Ok(prefs),
+            Some((mut prefs, Some(primary_code), Some(allow_en))) => {
+                let primary_language =
+                    PrimaryLanguage::from_code(&primary_code).unwrap_or_else(|err| {
+                        tracing::warn!(
+                            status = "DEGRADED",
+                            component = "store",
+                            stored_code = %primary_code,
+                            cause = %err,
+                            "Unrecognized stored Dictation Language; falling back to auto"
+                        );
+                        PrimaryLanguage::Auto
+                    });
+                prefs.dictation_language = DictationLanguage {
+                    primary_language,
+                    allow_english_code_switching: allow_en != 0,
+                };
+                Ok(prefs)
+            }
+            Some((mut prefs, _, _)) => {
+                prefs.dictation_language = DictationLanguage::from_system_locale();
+                Self::write_preferences_conn(&conn, &prefs)?;
+                Ok(prefs)
+            }
             None => {
-                let defaults = AppPreferences::default();
+                let defaults = AppPreferences {
+                    dictation_language: DictationLanguage::from_system_locale(),
+                    ..AppPreferences::default()
+                };
                 Self::write_preferences_conn(&conn, &defaults)?;
                 Ok(defaults)
             }
@@ -155,20 +227,29 @@ impl SqliteLocalStore {
         conn.execute(
             "INSERT INTO preferences (
                 id, push_to_talk_hotkey, microphone_id, restore_clipboard,
-                clipboard_restore_delay_ms, history_retention_days
-            ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
+                clipboard_restore_delay_ms, history_retention_days,
+                dictation_primary_language, dictation_allow_english_code_switching
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ON CONFLICT(id) DO UPDATE SET
                 push_to_talk_hotkey = excluded.push_to_talk_hotkey,
                 microphone_id = excluded.microphone_id,
                 restore_clipboard = excluded.restore_clipboard,
                 clipboard_restore_delay_ms = excluded.clipboard_restore_delay_ms,
-                history_retention_days = excluded.history_retention_days",
+                history_retention_days = excluded.history_retention_days,
+                dictation_primary_language = excluded.dictation_primary_language,
+                dictation_allow_english_code_switching = excluded.dictation_allow_english_code_switching",
             params![
                 prefs.push_to_talk_hotkey,
                 prefs.microphone_id,
                 if prefs.restore_clipboard { 1i64 } else { 0i64 },
                 prefs.clipboard_restore_delay_ms as i64,
                 prefs.history_retention_days as i64,
+                prefs.dictation_language.primary_language.as_str(),
+                if prefs.dictation_language.allow_english_code_switching {
+                    1i64
+                } else {
+                    0i64
+                },
             ],
         )
         .map_err(|e| DictationError::StorageFailed(format!("failed to save preferences: {e}")))?;

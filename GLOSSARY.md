@@ -42,6 +42,10 @@ _Avoid_: Error mode, Clipboard-only mode, Degraded paste
 
 ### 使用者資料與憑證
 
+**Dictation Language**:
+使用者為 Dictation Session 指定的語音辨識語言偏好，包含主要語言（或自動偵測）以及是否在非英文主要語言下同時保留英文夾雜辨識。
+_Avoid_: Locale, Transcription language, Language hint, 語系設定
+
 **Custom Vocabulary**:
 使用者自行維護的專有名詞、人名與術語清單（上限 1,000 筆），用於在聽寫時提高特定詞彙的辨識權重。
 _Avoid_: Dictionary, Word list, Glossary, Prompt hints, 詞庫

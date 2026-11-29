@@ -13,7 +13,7 @@ use echoflow_core::credentials::{
     ConnectionTestResult, ProviderCredentialService, ProviderCredentialStatus,
 };
 use echoflow_core::domain::{
-    AppPreferences, AudioDeviceInfo, ControllerEvent, DictationError, HistoryEntry,
+    AppPreferences, AudioDeviceInfo, ControllerEvent, DictationError, DictationLanguage, HistoryEntry,
     PlatformCapabilities, SessionState, TrayStatus, VocabularyEntry,
 };
 use echoflow_core::gemini::{GeminiClientConfig, GeminiLiveClient};
@@ -269,6 +269,7 @@ async fn save_general_settings(
     restore_clipboard: bool,
     clipboard_restore_delay_ms: u64,
     history_retention_days: u32,
+    dictation_language: DictationLanguage,
 ) -> Result<AppPreferences, String> {
     let normalized =
         validate_and_normalize_hotkey(&push_to_talk_hotkey).map_err(|e| e.to_string())?;
@@ -282,6 +283,7 @@ async fn save_general_settings(
     prefs.restore_clipboard = restore_clipboard;
     prefs.clipboard_restore_delay_ms = clipboard_restore_delay_ms;
     prefs.history_retention_days = history_retention_days;
+    prefs.dictation_language = dictation_language;
 
     state
         .store

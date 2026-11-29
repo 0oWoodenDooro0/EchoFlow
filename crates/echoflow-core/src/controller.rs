@@ -473,6 +473,7 @@ impl DictationController {
 
         let prefs = self.store.get_preferences().await.unwrap_or_default();
         let vocabulary = self.store.list_vocabulary_terms().await.unwrap_or_default();
+        let language_codes = prefs.dictation_language.language_codes();
 
         let target_device_id = match self
             .resolve_microphone_id(prefs.microphone_id.as_deref())
@@ -486,7 +487,11 @@ impl DictationController {
             }
         };
 
-        let session = match self.gemini.connect(&api_key, &vocabulary).await {
+        let session = match self
+            .gemini
+            .connect(&api_key, &vocabulary, &language_codes)
+            .await
+        {
             Ok(session) => session,
             Err(err) => {
                 if !self.is_connecting().await {
